@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -11,7 +12,7 @@ import numpy as np
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from app.main import Job, Playback, app, playback, process_video
+from app.main import MAX_FRAMES, Job, Playback, app, playback, process_video
 from app.pipeline import Session
 
 
@@ -51,11 +52,11 @@ class PlaybackTests(unittest.TestCase):
 
             with patch("app.main.cv2.VideoCapture") as capture, \
                     patch("app.main.cv2.VideoWriter") as writer, \
-                    patch("app.main.Session") as session, \
-                    patch("app.main.subprocess.run"):
+                    patch("app.main.Session") as session:
                 capture.return_value.read.side_effect = [(True, frame.copy()), (True, frame.copy()), (False, None)]
                 capture.return_value.get.return_value = 25
                 session.return_value.step.side_effect = step
+                session.return_value.annotations = []
                 worker = Thread(target=run, daemon=True)
                 worker.start()
                 try:
@@ -68,7 +69,28 @@ class PlaybackTests(unittest.TestCase):
                 self.assertFalse(worker.is_alive())
                 self.assertFalse(errors, errors)
                 self.assertEqual(job.frames, 2)
-                self.assertEqual(writer.return_value.write.call_count, 2)
+                writer.assert_not_called()
+                data = json.loads((job.path / "annotations.json").read_text())
+                self.assertEqual(data, {"fps": 25, "frames": [[], []]})
+                self.assertFalse(list(job.path.glob("*.mp4")))
+
+    def test_video_above_old_limit_is_accepted_and_new_limit_enforced(self):
+        frame = np.zeros((96, 160, 3), np.uint8)
+        self.assertEqual(MAX_FRAMES, 180_000)
+        with TemporaryDirectory() as directory, \
+                patch("app.main.cv2.VideoCapture") as capture, \
+                patch("app.main.Session") as session:
+            job = Job(Path(directory))
+            capture.return_value.read.side_effect = [(True, frame.copy()), (False, None)]
+            capture.return_value.get.side_effect = [25, 18_001]
+            session.return_value.step.return_value = (frame, [])
+            session.return_value.annotations = []
+            process_video(None, job)
+            self.assertEqual(job.frames, 1)
+            capture.return_value.read.side_effect = [(True, frame.copy())]
+            capture.return_value.get.side_effect = [25, MAX_FRAMES + 1]
+            with self.assertRaisesRegex(ValueError, "180.000"):
+                process_video(None, Job(Path(directory)))
 
     def test_consensus_event_points_to_current_track_and_frame(self):
         args = SimpleNamespace(high_imgsz=1280, high_interval=30, roi_interval=5, max_rois=2,

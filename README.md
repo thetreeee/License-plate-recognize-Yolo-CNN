@@ -62,9 +62,9 @@ Kết quả cần có tên GPU NVIDIA và `cuda:0`.
 2. Backend đọc file tuần tự, chạy pipeline và gửi khung hình dự đoán về trình duyệt qua MJPEG.
 3. Danh sách biển số cập nhật khi một track đạt `CONSENSUS`. Mỗi mục có ảnh crop, ID và thời điểm.
 4. Bấm vào giữa video để tạm dừng hoặc tiếp tục. Khi đang nhận diện, thao tác này cũng tạm dừng xử lý frame.
-5. Khi xử lý xong, giao diện phát MP4 H.264. Bấm **Tua đến vị trí** ở một biển số để dừng đúng khung ghi nhận và làm nổi bật bbox của biển đó bằng viền đỏ. Viền đỏ hiển thị tại khung đã chọn, ẩn khi phát tiếp hoặc tua sang vị trí khác.
+5. Khi xử lý xong, trình duyệt phát lại file video gốc đã chọn và vẽ bbox từ dữ liệu JSON theo từng frame. Bấm **Tua đến vị trí** ở một biển số để dừng đúng khung ghi nhận và làm nổi bật bbox của biển đó bằng viền đỏ. Viền đỏ hiển thị tại khung đã chọn, ẩn khi phát tiếp hoặc tua sang vị trí khác.
 
-MP4 kết quả chứa phần hình đã vẽ bbox. Tiến độ có thể tiếp tục ở giai đoạn xuất MP4 sau khi đã đọc hết frame.
+Backend hoàn tất ngay sau frame cuối và đóng file JSON nhận diện. Trình duyệt giữ tham chiếu tới file gốc để xem lại. Dùng MP4 H.264 hoặc WebM có codec trình duyệt hỗ trợ. Với định dạng khác, phần nhận diện và danh sách biển số vẫn chạy, nhưng trình duyệt có thể không phát lại được.
 
 **Camera laptop**
 
@@ -77,7 +77,7 @@ Camera trong trình duyệt cần `localhost` hoặc HTTPS. Nếu truy cập t�
 **Giới hạn đang áp dụng**
 
 - Một lượt suy luận đang hoạt động tại một thời điểm.
-- Video tải lên tối đa 100 MiB, 18.000 frame và 2.073.600 pixel mỗi frame, tương đương 1920 × 1080.
+- Video tải lên tối đa 100 MiB, 180.000 frame và 2.073.600 pixel mỗi frame, tương đương 1920 × 1080.
 - Video hỗ trợ MP4, MOV, MKV, WebM, AVI, MPEG và FLV tùy codec giải mã.
 - Kết quả được lưu tạm khoảng một giờ sau khi xử lý xong. Khởi động lại ứng dụng sẽ xóa các kết quả tạm.
 - Phiên camera tối đa một giờ. Nếu ngừng gửi hình 30 giây, máy chủ đóng kết nối.
@@ -93,7 +93,7 @@ YOLO → ByteTrack → crop chất lượng tốt nhất → MobileNet → LPRNe
                       ↓
        Vẽ bbox → xem trước MJPEG + crop
                       ↓
-          Hết video → FFmpeg → MP4 H.264
+          Hết video → JSON bbox → phát file gốc + vẽ bbox
 ```
 
 YOLO dùng kích thước đầu vào mặc định 960, quét bổ sung 1280 mỗi 30 frame và quét ROI theo lịch. Crop được chọn dựa trên kích thước và độ nét vùng chữ, giữ tối đa khoảng một giây theo FPS video. Camera dùng cửa sổ 30 frame. Mỗi crop chỉ đóng góp một lượt đọc OCR.
@@ -102,7 +102,7 @@ YOLO dùng kích thước đầu vào mặc định 960, quét bổ sung 1280 m�
 
 ```text
 app/
-  main.py                 API upload, preview, MP4, WebSocket
+  main.py                 API upload, preview, JSON bbox, WebSocket
   pipeline.py             Nạp model và xử lý từng frame
   static/
     index.html            Giao diện
@@ -174,7 +174,7 @@ Thao tác này dừng toàn bộ Docker Desktop và các bản phân phối WSL 
 
 **Xử lý video thất bại**
 
-Chạy `docker compose logs --tail 100 web` để lấy stack trace. Giao diện hiện thông báo chung khi phát sinh lỗi nội bộ. Kiểm tra lỗi CUDA, codec đầu vào và bước FFmpeg trong log.
+Chạy `docker compose logs --tail 100 web` để lấy stack trace. Giao diện hiện thông báo chung khi phát sinh lỗi nội bộ. Kiểm tra lỗi CUDA và codec đầu vào trong log.
 
 **Cổng 8000 đang được sử dụng**
 
@@ -190,6 +190,6 @@ ffmpeg -i input.mp4 -vf "scale=1920:1080:force_original_aspect_ratio=decrease:fo
 
 ## Phạm vi triển khai
 
-Compose mặc định bind cổng vào loopback của máy chạy Docker. Backend có quyền truy cập GPU NVIDIA để suy luận. OpenCV giải mã và FFmpeg xuất video trên CPU.
+Compose mặc định bind cổng vào loopback của máy chạy Docker. Backend có quyền truy cập GPU NVIDIA để suy luận. OpenCV giải mã trên CPU, trình duyệt vẽ bbox khi phát lại.
 
 Nếu đưa web lên máy chủ cho nhiều người sử dụng, cấu hình tên miền, HTTPS, reverse proxy và xác thực phù hợp. Bản hiện tại phục vụ một lượt suy luận tại một thời điểm.

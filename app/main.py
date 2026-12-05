@@ -2,10 +2,10 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 import io
+import json
 import logging
 from pathlib import Path
 import shutil
-import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
@@ -25,7 +25,7 @@ from app.pipeline import Models, Session, jpeg
 
 STATIC = Path(__file__).parent / "static"
 MAX_UPLOAD = 100 * 1024**2
-MAX_FRAMES = 18_000
+MAX_FRAMES = 180_000
 MAX_PIXELS = 1920 * 1080
 TTL = 3600
 log = logging.getLogger(__name__)
@@ -98,10 +98,8 @@ def same_origin(connection):
 
 def process_video(models, job):
     source = job.path / "source"
-    intermediate = job.path / "annotated.mp4"
-    output = job.path / "result.mp4"
     capture = cv2.VideoCapture(str(source), cv2.CAP_FFMPEG)
-    writer = None
+    annotations = None
     try:
         ok, frame = capture.read()
         if not ok:
@@ -111,14 +109,12 @@ def process_video(models, job):
             fps = 30
         job.total = max(0, int(capture.get(cv2.CAP_PROP_FRAME_COUNT)))
         if job.total > MAX_FRAMES:
-            raise ValueError("Video vượt giới hạn 18.000 khung hình.")
+            raise ValueError("Video vượt giới hạn 180.000 khung hình.")
         height, width = frame.shape[:2]
         if width * height > MAX_PIXELS:
             raise ValueError("Video vượt giới hạn 2.073.600 pixel mỗi khung hình.")
-        padded = (width + width % 2, height + height % 2)
-        writer = cv2.VideoWriter(str(intermediate), cv2.VideoWriter_fourcc(*"mp4v"), fps, padded)
-        if not writer.isOpened():
-            raise RuntimeError("Không thể tạo video kết quả.")
+        annotations = (job.path / "annotations.json").open("w", encoding="utf-8")
+        annotations.write('{"fps":' + json.dumps(fps) + ',"frames":[')
         session = Session(models, uploaded_video=True, source_fps=fps)
         last_preview = -float('inf')
         while ok:
@@ -127,29 +123,23 @@ def process_video(models, job):
             if job.frames >= MAX_FRAMES or frame.shape[:2] != (height, width):
                 raise ValueError("Video vượt giới hạn khung hình hoặc thay đổi kích thước giữa chừng.")
             frame, events = session.step(frame, job.frames / fps)
+            if job.frames:
+                annotations.write(",")
+            annotations.write(json.dumps(session.annotations, ensure_ascii=False, separators=(",", ":")))
             now = monotonic()
             if now - last_preview >= 1 / 12:
                 encoded, image = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
                 if encoded:
                     job.preview = job.frames, image.tobytes()
                     last_preview = now
-            if padded != (width, height):
-                frame = cv2.copyMakeBorder(frame, 0, height % 2, 0, width % 2, cv2.BORDER_CONSTANT)
-            writer.write(frame)
             job.plates.update((event["id"], event) for event in events)
             job.frames += 1
             ok, frame = capture.read()
+        annotations.write("]}")
     finally:
         capture.release()
-        if writer is not None:
-            writer.release()
-
-    subprocess.run(
-        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-         "-i", str(intermediate), "-c:v", "libx264", "-preset", "fast",
-         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(output)],
-        check=True, timeout=900,
-    )
+        if annotations is not None:
+            annotations.close()
 
 
 async def finish_job(job):
@@ -165,8 +155,7 @@ async def finish_job(job):
         job.status = "failed"
     finally:
         job.paused.clear()
-        for name in ("source", "annotated.mp4"):
-            (job.path / name).unlink(missing_ok=True)
+        (job.path / "source").unlink(missing_ok=True)
         job.finished = monotonic()
         app.state.slot.release()
 
@@ -260,12 +249,12 @@ async def preview(key: str):
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
-@app.get("/api/videos/{key}/result")
-def result(key: str):
+@app.get("/api/videos/{key}/annotations")
+def annotations(key: str):
     job = get_job(key)
     if job.status != "ready":
-        raise HTTPException(409, "Video kết quả chưa sẵn sàng.")
-    return FileResponse(job.path / "result.mp4", media_type="video/mp4")
+        raise HTTPException(409, "Dữ liệu nhận diện chưa sẵn sàng.")
+    return FileResponse(job.path / "annotations.json", media_type="application/json")
 
 
 def live_frame(session, data, seconds):
