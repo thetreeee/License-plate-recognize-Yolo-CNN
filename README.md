@@ -62,9 +62,9 @@ Kết quả cần có tên GPU NVIDIA và `cuda:0`.
 2. Backend đọc file tuần tự, chạy pipeline và gửi khung hình dự đoán về trình duyệt qua MJPEG.
 3. Danh sách biển số cập nhật khi một track đạt `CONSENSUS`. Mỗi mục có ảnh crop, ID và thời điểm.
 4. Bấm vào giữa video để tạm dừng hoặc tiếp tục. Khi đang nhận diện, thao tác này cũng tạm dừng xử lý frame.
-5. Khi xử lý xong, trình duyệt phát lại file video gốc đã chọn và vẽ bbox từ dữ liệu JSON theo từng frame. Bấm **Tua đến vị trí** ở một biển số để dừng đúng khung ghi nhận và làm nổi bật bbox của biển đó bằng viền đỏ. Viền đỏ hiển thị tại khung đã chọn, ẩn khi phát tiếp hoặc tua sang vị trí khác.
+5. Khi xử lý xong, trình duyệt phát video xem lại từ máy chủ và vẽ bbox từ dữ liệu JSON theo từng frame. Bấm **Tua đến vị trí** ở một biển số để dừng đúng khung ghi nhận và làm nổi bật bbox của biển đó bằng viền đỏ. Viền đỏ hiển thị tại khung đã chọn, ẩn khi phát tiếp hoặc tua sang vị trí khác.
 
-Backend hoàn tất ngay sau frame cuối và đóng file JSON nhận diện. Trình duyệt giữ tham chiếu tới file gốc để xem lại. Dùng MP4 H.264 hoặc WebM có codec trình duyệt hỗ trợ. Với định dạng khác, phần nhận diện và danh sách biển số vẫn chạy, nhưng trình duyệt có thể không phát lại được.
+Sau frame cuối, backend chuẩn bị một file MP4 để xem lại qua HTTP. Với video H.264/yuv420p, FFmpeg đóng gói lại và giữ nguyên luồng hình. Các codec khác được chuyển sang H.264 để trình duyệt phát và tua được. Bbox được vẽ từ dữ liệu JSON trên trình duyệt. Video xem lại và JSON được lưu tạm khoảng một giờ.
 
 **Camera laptop**
 
@@ -93,7 +93,7 @@ YOLO → ByteTrack → crop chất lượng tốt nhất → MobileNet → LPRNe
                       ↓
        Vẽ bbox → xem trước MJPEG + crop
                       ↓
-          Hết video → JSON bbox → phát file gốc + vẽ bbox
+          Hết video → MP4 xem lại qua HTTP + JSON bbox
 ```
 
 YOLO dùng kích thước đầu vào mặc định 960, quét bổ sung 1280 mỗi 30 frame và quét ROI theo lịch. Crop được chọn dựa trên kích thước và độ nét vùng chữ, giữ tối đa khoảng một giây theo FPS video. Camera dùng cửa sổ 30 frame. Mỗi crop chỉ đóng góp một lượt đọc OCR.

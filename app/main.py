@@ -6,6 +6,7 @@ import json
 import logging
 from pathlib import Path
 import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
@@ -96,6 +97,24 @@ def same_origin(connection):
     return not origin or urlsplit(origin).netloc == connection.headers.get("host")
 
 
+def prepare_replay(source, output):
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=codec_name,pix_fmt", "-of", "json", str(source)],
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    stream = json.loads(probe.stdout)["streams"][0]
+    compatible = stream.get("codec_name") == "h264" and stream.get("pix_fmt") == "yuv420p"
+    command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+               "-i", str(source), "-map", "0:v:0", "-an"]
+    codec = ["-c:v", "copy"] if compatible else [
+        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264",
+        "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+    ]
+    subprocess.run(command + codec + ["-movflags", "+faststart", str(output)],
+                   check=True, timeout=1800)
+
+
 def process_video(models, job):
     source = job.path / "source"
     capture = cv2.VideoCapture(str(source), cv2.CAP_FFMPEG)
@@ -140,6 +159,7 @@ def process_video(models, job):
         capture.release()
         if annotations is not None:
             annotations.close()
+    prepare_replay(source, job.path / "result.mp4")
 
 
 async def finish_job(job):
@@ -255,6 +275,14 @@ def annotations(key: str):
     if job.status != "ready":
         raise HTTPException(409, "Dữ liệu nhận diện chưa sẵn sàng.")
     return FileResponse(job.path / "annotations.json", media_type="application/json")
+
+
+@app.get("/api/videos/{key}/result")
+def result(key: str):
+    job = get_job(key)
+    if job.status != "ready":
+        raise HTTPException(409, "Video xem lại chưa sẵn sàng.")
+    return FileResponse(job.path / "result.mp4", media_type="video/mp4")
 
 
 def live_frame(session, data, seconds):

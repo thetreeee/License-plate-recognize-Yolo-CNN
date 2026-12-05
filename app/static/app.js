@@ -10,7 +10,7 @@ const previewCanvas = byId("preview-canvas"), playback = byId("playback");
 const highlight = byId("highlight"), screen = previewCanvas.parentElement;
 let uploadEndpoint = null, viewPaused = false, previewAnimation = null, selectedPlate = null;
 const boxes = byId("boxes");
-let replay = null, originalUrl = null;
+let replay = null;
 
 function drawBoxes(seconds = result.currentTime) {
   const context = boxes.getContext("2d");
@@ -37,7 +37,7 @@ function onVideoFrame(now, metadata) {
 }
 result.requestVideoFrameCallback(onVideoFrame);
 result.addEventListener("error", () => {
-  if (originalUrl) status("Trình duyệt không phát được codec của video gốc. Hãy dùng MP4 H.264 hoặc WebM để xem lại.");
+  if (result.getAttribute("src")) status("Không tải được video xem lại. Hãy tải lại trang và thử nhận diện lại.");
 });
 
 function updatePlayback() {
@@ -110,8 +110,6 @@ function reset() {
   result.pause();
   replay = null;
   boxes.hidden = true;
-  if (originalUrl) URL.revokeObjectURL(originalUrl);
-  originalUrl = null;
   cards.clear();
   list.replaceChildren();
   noPlates.hidden = false;
@@ -192,8 +190,7 @@ file.onchange = async () => {
       showPlates(data.plates, ready && !viewPaused);
       if (ready && !viewPaused) {
         replay = await json(await fetch(endpoint + "/annotations"));
-        originalUrl = URL.createObjectURL(video);
-        result.src = originalUrl;
+        result.src = endpoint + "/result";
         result.hidden = false;
         boxes.hidden = false;
         updatePlayback();
@@ -202,7 +199,8 @@ file.onchange = async () => {
         break;
       }
       const total = data.total ? ` / ${data.total}` : "";
-      status(`${viewPaused ? "Đã tạm dừng" : "Đang xử lý video"} · ${data.frames}${total} khung hình`);
+      const progress = data.total && data.frames >= data.total ? "Đang chuẩn bị video xem lại" : "Đang xử lý video";
+      status(`${viewPaused ? "Đã tạm dừng" : progress} · ${data.frames}${total} khung hình`);
       await new Promise(resolve => setTimeout(resolve, 800));
     }
   } catch (error) {
