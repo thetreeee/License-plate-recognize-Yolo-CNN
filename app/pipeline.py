@@ -54,7 +54,6 @@ class Session:
         self.crop_buffer = BestCrops(max_age=max(1, round(source_fps)))
         self.display_ids = {}
         self.frame = 0
-        self.annotations = []
 
     def step(self, frame, seconds):
         args = self.models.args
@@ -117,10 +116,9 @@ class Session:
                                        seek_seconds=seconds + .5 / self.source_fps,
                                        bbox=[float(value) / size for value, size in zip(
                                            boxes_by_id[identity],
-                                           (width, height) * 2)],
+                                           (width + width % 2, height + height % 2) * 2)],
                                        crop=jpeg(cv2.cvtColor(best, cv2.COLOR_RGB2BGR))))
 
-        self.annotations = []
         for track in tracks:
             identity = track["id"]
             state = self.scheduler.states[identity]
@@ -129,10 +127,6 @@ class Session:
             x1, y1, x2, y2 = map(round, track["xyxy"])
             cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
             label = f"ID {self.display_ids[identity]} {state.text or state.latest or 'UNREAD'} {status}"
-            self.annotations.append(dict(id=self.display_ids[identity], text=label,
-                                         bbox=[float(value) / size for value, size in zip(
-                                             track["xyxy"], (width, height) * 2)],
-                                         consensus=state.consensus))
             cv2.putText(frame, label, (max(0, x1), max(16, y1 - 7)),
                         cv2.FONT_HERSHEY_SIMPLEX, .5, color, 1, cv2.LINE_AA)
         self.frame += 1

@@ -9,33 +9,6 @@ let cameraSession = null;
 const previewCanvas = byId("preview-canvas"), playback = byId("playback");
 const highlight = byId("highlight"), screen = previewCanvas.parentElement;
 let uploadEndpoint = null, viewPaused = false, previewAnimation = null, selectedPlate = null;
-const boxes = byId("boxes");
-let replay = null;
-
-function drawBoxes(seconds = result.currentTime) {
-  const context = boxes.getContext("2d");
-  boxes.width = screen.clientWidth;
-  boxes.height = screen.clientHeight;
-  if (!replay || result.hidden || !result.videoWidth) return;
-  const scale = Math.min(boxes.width / result.videoWidth, boxes.height / result.videoHeight);
-  const width = result.videoWidth * scale, height = result.videoHeight * scale;
-  const left = (boxes.width - width) / 2, top = (boxes.height - height) / 2;
-  const frame = Math.min(replay.frames.length - 1, Math.max(0, Math.floor(seconds * replay.fps + .001)));
-  context.font = "12px sans-serif";
-  context.lineWidth = 2;
-  for (const track of replay.frames[frame] || []) {
-    const [x1, y1, x2, y2] = track.bbox;
-    context.strokeStyle = context.fillStyle = track.consensus ? "#28dc28" : "#ffbe00";
-    context.strokeRect(left + x1 * width, top + y1 * height, (x2 - x1) * width, (y2 - y1) * height);
-    context.fillText(track.text, Math.max(0, left + x1 * width), Math.max(14, top + y1 * height - 5));
-  }
-}
-
-function onVideoFrame(now, metadata) {
-  drawBoxes(metadata.mediaTime);
-  result.requestVideoFrameCallback(onVideoFrame);
-}
-result.requestVideoFrameCallback(onVideoFrame);
 result.addEventListener("error", () => {
   if (result.getAttribute("src")) status("Không tải được video xem lại. Hãy tải lại trang và thử nhận diện lại.");
 });
@@ -97,9 +70,9 @@ playback.onclick = async () => {
 };
 
 for (const event of ["loadedmetadata", "seeked", "timeupdate", "play", "pause", "ended"]) {
-  result.addEventListener(event, () => { updatePlayback(); drawBoxes(); drawHighlight(); });
+  result.addEventListener(event, () => { updatePlayback(); drawHighlight(); });
 }
-new ResizeObserver(() => { drawBoxes(); drawHighlight(); }).observe(screen);
+new ResizeObserver(drawHighlight).observe(screen);
 
 function reset() {
   cancelAnimationFrame(previewAnimation);
@@ -108,8 +81,6 @@ function reset() {
   viewPaused = false;
   previewCanvas.hidden = playback.hidden = highlight.hidden = true;
   result.pause();
-  replay = null;
-  boxes.hidden = true;
   cards.clear();
   list.replaceChildren();
   noPlates.hidden = false;
@@ -189,10 +160,8 @@ file.onchange = async () => {
       const ready = data.status === "ready";
       showPlates(data.plates, ready && !viewPaused);
       if (ready && !viewPaused) {
-        replay = await json(await fetch(endpoint + "/annotations"));
         result.src = endpoint + "/result";
         result.hidden = false;
-        boxes.hidden = false;
         updatePlayback();
         empty.hidden = true;
         status(`Đã xử lý ${data.frames} khung hình.`);

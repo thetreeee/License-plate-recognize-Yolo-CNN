@@ -1,5 +1,4 @@
 import asyncio
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
@@ -42,7 +41,9 @@ class PlaybackTests(unittest.TestCase):
                 if seconds == 0:
                     job.paused.set()
                     reached.set()
-                return image, []
+                annotated = image.copy()
+                annotated[10:30, 20:50] = (0, 255, 0)
+                return annotated, []
 
             def run():
                 try:
@@ -57,7 +58,6 @@ class PlaybackTests(unittest.TestCase):
                 capture.return_value.read.side_effect = [(True, frame.copy()), (True, frame.copy()), (False, None)]
                 capture.return_value.get.return_value = 25
                 session.return_value.step.side_effect = step
-                session.return_value.annotations = []
                 worker = Thread(target=run, daemon=True)
                 worker.start()
                 try:
@@ -70,11 +70,12 @@ class PlaybackTests(unittest.TestCase):
                 self.assertFalse(worker.is_alive())
                 self.assertFalse(errors, errors)
                 self.assertEqual(job.frames, 2)
-                writer.assert_not_called()
-                data = json.loads((job.path / "annotations.json").read_text())
-                self.assertEqual(data, {"fps": 25, "frames": [[], []]})
-                self.assertFalse(list(job.path.glob("*.mp4")))
-                prepare.assert_called_once_with(job.path / "source", job.path / "result.mp4")
+                self.assertEqual(writer.return_value.write.call_count, 2)
+                written = writer.return_value.write.call_args.args[0]
+                self.assertTrue(np.all(written[10:30, 20:50] == (0, 255, 0)))
+                self.assertTrue(np.all(frame == 0))
+                writer.return_value.release.assert_called_once()
+                prepare.assert_called_once_with(job.path / "annotated.mp4", job.path / "result.mp4")
 
     def test_video_above_old_limit_is_accepted_and_new_limit_enforced(self):
         frame = np.zeros((96, 160, 3), np.uint8)
@@ -82,12 +83,12 @@ class PlaybackTests(unittest.TestCase):
         with TemporaryDirectory() as directory, \
                 patch("app.main.cv2.VideoCapture") as capture, \
                 patch("app.main.prepare_replay"), \
+                patch("app.main.cv2.VideoWriter"), \
                 patch("app.main.Session") as session:
             job = Job(Path(directory))
             capture.return_value.read.side_effect = [(True, frame.copy()), (False, None)]
             capture.return_value.get.side_effect = [25, 18_001]
             session.return_value.step.return_value = (frame, [])
-            session.return_value.annotations = []
             process_video(None, job)
             self.assertEqual(job.frames, 1)
             capture.return_value.read.side_effect = [(True, frame.copy())]
@@ -95,16 +96,14 @@ class PlaybackTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "180.000"):
                 process_video(None, Job(Path(directory)))
 
-    def test_replay_copies_compatible_video_and_converts_other_codecs(self):
-        for codec, pixels, expected in (("h264", "yuv420p", "copy"),
-                                        ("hevc", "yuv420p", "libx264"),
-                                        ("h264", "yuv444p", "libx264")):
-            with self.subTest(codec=codec, pixels=pixels), patch("app.main.subprocess.run") as run:
-                run.return_value.stdout = json.dumps({"streams": [{"codec_name": codec, "pix_fmt": pixels}]})
-                prepare_replay(Path("source"), Path("result.mp4"))
-                command = run.call_args.args[0]
-                self.assertEqual(command[command.index("-c:v") + 1], expected)
-                self.assertIn("+faststart", command)
+    def test_replay_encodes_annotated_video_to_browser_mp4(self):
+        with patch("app.main.subprocess.run") as run:
+            prepare_replay(Path("annotated.mp4"), Path("result.mp4"))
+            command = run.call_args.args[0]
+            self.assertEqual(command[command.index("-i") + 1], "annotated.mp4")
+            self.assertEqual(command[command.index("-c:v") + 1], "libx264")
+            self.assertIn("+faststart", command)
+            self.assertIn("yuv420p", command)
 
     def test_consensus_event_points_to_current_track_and_frame(self):
         args = SimpleNamespace(high_imgsz=1280, high_interval=30, roi_interval=5, max_rois=2,

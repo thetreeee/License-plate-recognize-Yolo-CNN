@@ -62,9 +62,9 @@ Kết quả cần có tên GPU NVIDIA và `cuda:0`.
 2. Backend đọc file tuần tự, chạy pipeline và gửi khung hình dự đoán về trình duyệt qua MJPEG.
 3. Danh sách biển số cập nhật khi một track đạt `CONSENSUS`. Mỗi mục có ảnh crop, ID và thời điểm.
 4. Bấm vào giữa video để tạm dừng hoặc tiếp tục. Khi đang nhận diện, thao tác này cũng tạm dừng xử lý frame.
-5. Khi xử lý xong, trình duyệt phát video xem lại từ máy chủ và vẽ bbox từ dữ liệu JSON theo từng frame. Bấm **Tua đến vị trí** ở một biển số để dừng đúng khung ghi nhận và làm nổi bật bbox của biển đó bằng viền đỏ. Viền đỏ hiển thị tại khung đã chọn, ẩn khi phát tiếp hoặc tua sang vị trí khác.
+5. Khi xử lý xong, trình duyệt phát MP4 có bbox, ID và chữ nhận diện đã được ghi trực tiếp vào video. Bấm **Tua đến vị trí** ở một biển số để dừng đúng khung ghi nhận và làm nổi bật bbox của biển đó bằng viền đỏ. Viền đỏ hiển thị tại khung đã chọn, ẩn khi phát tiếp hoặc tua sang vị trí khác.
 
-Sau frame cuối, backend chuẩn bị một file MP4 để xem lại qua HTTP. Với video H.264/yuv420p, FFmpeg đóng gói lại và giữ nguyên luồng hình. Các codec khác được chuyển sang H.264 để trình duyệt phát và tua được. Bbox được vẽ từ dữ liệu JSON trên trình duyệt. Video xem lại và JSON được lưu tạm khoảng một giờ.
+Trong lúc nhận diện, backend ghi từng frame đã vẽ vào video tạm. Sau frame cuối, FFmpeg xuất result.mp4 H.264/yuv420p để trình duyệt phát và tua được. Video đã nhận diện hiển thị cả bbox và chữ khi xem lại hoặc tải xuống. File kết quả được lưu tạm khoảng một giờ.
 
 **Camera laptop**
 
@@ -93,7 +93,7 @@ YOLO → ByteTrack → crop chất lượng tốt nhất → MobileNet → LPRNe
                       ↓
        Vẽ bbox → xem trước MJPEG + crop
                       ↓
-          Hết video → MP4 xem lại qua HTTP + JSON bbox
+          Hết video → FFmpeg → MP4 đã vẽ bbox và chữ
 ```
 
 YOLO dùng kích thước đầu vào mặc định 960, quét bổ sung 1280 mỗi 30 frame và quét ROI theo lịch. Crop được chọn dựa trên kích thước và độ nét vùng chữ, giữ tối đa khoảng một giây theo FPS video. Camera dùng cửa sổ 30 frame. Mỗi crop chỉ đóng góp một lượt đọc OCR.
@@ -102,7 +102,7 @@ YOLO dùng kích thước đầu vào mặc định 960, quét bổ sung 1280 m�
 
 ```text
 app/
-  main.py                 API upload, preview, JSON bbox, WebSocket
+  main.py                 API upload, preview, MP4, WebSocket
   pipeline.py             Nạp model và xử lý từng frame
   static/
     index.html            Giao diện

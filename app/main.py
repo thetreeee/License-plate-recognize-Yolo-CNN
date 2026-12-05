@@ -2,7 +2,6 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 import io
-import json
 import logging
 from pathlib import Path
 import shutil
@@ -98,27 +97,18 @@ def same_origin(connection):
 
 
 def prepare_replay(source, output):
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-         "stream=codec_name,pix_fmt", "-of", "json", str(source)],
-        capture_output=True, text=True, check=True, timeout=30,
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+         "-i", str(source), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(output)],
+        check=True, timeout=1800,
     )
-    stream = json.loads(probe.stdout)["streams"][0]
-    compatible = stream.get("codec_name") == "h264" and stream.get("pix_fmt") == "yuv420p"
-    command = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-               "-i", str(source), "-map", "0:v:0", "-an"]
-    codec = ["-c:v", "copy"] if compatible else [
-        "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-c:v", "libx264",
-        "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-    ]
-    subprocess.run(command + codec + ["-movflags", "+faststart", str(output)],
-                   check=True, timeout=1800)
 
 
 def process_video(models, job):
     source = job.path / "source"
     capture = cv2.VideoCapture(str(source), cv2.CAP_FFMPEG)
-    annotations = None
+    writer = None
     try:
         ok, frame = capture.read()
         if not ok:
@@ -132,8 +122,11 @@ def process_video(models, job):
         height, width = frame.shape[:2]
         if width * height > MAX_PIXELS:
             raise ValueError("Video vượt giới hạn 2.073.600 pixel mỗi khung hình.")
-        annotations = (job.path / "annotations.json").open("w", encoding="utf-8")
-        annotations.write('{"fps":' + json.dumps(fps) + ',"frames":[')
+        padded = (width + width % 2, height + height % 2)
+        writer = cv2.VideoWriter(str(job.path / "annotated.mp4"),
+                                 cv2.VideoWriter_fourcc(*"mp4v"), fps, padded)
+        if not writer.isOpened():
+            raise RuntimeError("Không thể tạo video nhận diện.")
         session = Session(models, uploaded_video=True, source_fps=fps)
         last_preview = -float('inf')
         while ok:
@@ -142,24 +135,24 @@ def process_video(models, job):
             if job.frames >= MAX_FRAMES or frame.shape[:2] != (height, width):
                 raise ValueError("Video vượt giới hạn khung hình hoặc thay đổi kích thước giữa chừng.")
             frame, events = session.step(frame, job.frames / fps)
-            if job.frames:
-                annotations.write(",")
-            annotations.write(json.dumps(session.annotations, ensure_ascii=False, separators=(",", ":")))
+
             now = monotonic()
             if now - last_preview >= 1 / 12:
                 encoded, image = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
                 if encoded:
                     job.preview = job.frames, image.tobytes()
                     last_preview = now
+            if padded != (width, height):
+                frame = cv2.copyMakeBorder(frame, 0, height % 2, 0, width % 2, cv2.BORDER_CONSTANT)
+            writer.write(frame)
             job.plates.update((event["id"], event) for event in events)
             job.frames += 1
             ok, frame = capture.read()
-        annotations.write("]}")
     finally:
         capture.release()
-        if annotations is not None:
-            annotations.close()
-    prepare_replay(source, job.path / "result.mp4")
+        if writer is not None:
+            writer.release()
+    prepare_replay(job.path / "annotated.mp4", job.path / "result.mp4")
 
 
 async def finish_job(job):
@@ -175,7 +168,8 @@ async def finish_job(job):
         job.status = "failed"
     finally:
         job.paused.clear()
-        (job.path / "source").unlink(missing_ok=True)
+        for name in ("source", "annotated.mp4"):
+            (job.path / name).unlink(missing_ok=True)
         job.finished = monotonic()
         app.state.slot.release()
 
@@ -267,14 +261,6 @@ async def preview(key: str):
 
     return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=frame",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
-
-
-@app.get("/api/videos/{key}/annotations")
-def annotations(key: str):
-    job = get_job(key)
-    if job.status != "ready":
-        raise HTTPException(409, "Dữ liệu nhận diện chưa sẵn sàng.")
-    return FileResponse(job.path / "annotations.json", media_type="application/json")
 
 
 @app.get("/api/videos/{key}/result")
